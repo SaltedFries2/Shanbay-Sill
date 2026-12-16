@@ -1,0 +1,22 @@
+{
+  "name": "shanbay-sill",
+  "private": true,
+  "type": "module",
+  "version": "1.2.1",
+  "license": "MIT",
+  "description": "A quiet, borderless desktop companion for Shanbay vocabulary.",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "build:bin": "tauri build --no-bundle",
+    "build:dev": "tauri build --debug --no-bundle",
+    "icon": "tauri icon",
+    "test:js": "node --test tests/core.test.mjs",
+    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "test": "npm run test:js && npm run test:rust"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

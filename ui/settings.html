@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark" data-view="popover">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>Shanbay Sill 设置</title>
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body class="popover-body">
+  <div class="popover-shell" id="popoverShell">
+    <!-- 设置视图 -->
+    <section class="popover-pane" id="settingsView" role="dialog" aria-labelledby="settingsModalTitle">
+      <div class="modal-header popover-drag">
+        <span class="modal-title" id="settingsModalTitle">设置</span>
+        <button class="modal-close" id="settingsCloseBtn" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="setting-row">
+          <span class="setting-lbl">当前词书</span>
+          <select class="book-select" id="bookSelect">
+            <option value="">读取中…</option>
+          </select>
+        </div>
+
+        <div class="setting-block">
+          <span class="setting-lbl">界面主题</span>
+          <div class="theme-grid" id="themeSeg" role="radiogroup" aria-label="界面主题">
+            <button type="button" role="radio" aria-checked="false" data-theme-opt="dark" title="墨玉（默认深色）"><span class="swatch sw-dark" aria-hidden="true"></span>墨玉</button>
+            <button type="button" role="radio" aria-checked="false" data-theme-opt="forest" title="松烟（深青绿）"><span class="swatch sw-forest" aria-hidden="true"></span>松烟</button>
+            <button type="button" role="radio" aria-checked="false" data-theme-opt="slate" title="雾蓝（冷灰蓝）"><span class="swatch sw-slate" aria-hidden="true"></span>雾蓝</button>
+            <button type="button" role="radio" aria-checked="false" data-theme-opt="espresso" title="暖炭（暖棕黑）"><span class="swatch sw-espresso" aria-hidden="true"></span>暖炭</button>
+            <button type="button" role="radio" aria-checked="false" data-theme-opt="light" title="素白（中性浅色）"><span class="swatch sw-light" aria-hidden="true"></span>素白</button>
+            <button type="button" role="radio" aria-checked="false" data-theme-opt="paper" title="宣纸（柔暖米纸）"><span class="swatch sw-paper" aria-hidden="true"></span>宣纸</button>
+            <button type="button" role="radio" aria-checked="false" data-theme-opt="mist" title="青瓷（淡灰青）"><span class="swatch sw-mist" aria-hidden="true"></span>青瓷</button>
+            <button type="button" role="radio" aria-checked="false" data-theme-opt="system" title="跟随系统深浅色"><span class="swatch sw-system" aria-hidden="true"></span>跟随</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <span class="setting-lbl">窗口材质</span>
+          <div class="seg" id="materialSeg">
+            <button type="button" data-material-opt="solid">纯色</button>
+            <button type="button" data-material-opt="glass">液态玻璃</button>
+          </div>
+        </div>
+
+        <div class="setting-row glass-only-row" id="captureRow" title="真折射模式依赖 Windows 采集排除，系统截图/录屏默认看不到小窗；开启后切为可截图清透态">
+          <span class="setting-lbl">允许截图</span>
+          <div class="seg" id="captureSeg">
+            <button type="button" data-capture-opt="0">关闭</button>
+            <button type="button" data-capture-opt="1">开启</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <span class="setting-lbl">不透明度</span>
+          <div class="slider-wrap">
+            <input class="range-slider" id="opacitySlider" type="range" min="20" max="100" step="1" value="100" aria-label="窗口不透明度">
+            <span class="slider-val" id="opacityVal">100%</span>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <span class="setting-lbl">发音口音</span>
+          <div class="seg" id="accentSeg">
+            <button type="button" data-accent-opt="US">美音</button>
+            <button type="button" data-accent-opt="UK">英音</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <span class="setting-lbl">自动发音</span>
+          <div class="seg" id="autoAudioSeg">
+            <button type="button" data-autoaudio="all">词+例句</button>
+            <button type="button" data-autoaudio="example">仅例句</button>
+            <button type="button" data-autoaudio="off">静音</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <span class="setting-lbl">出词顺序</span>
+          <div class="seg" id="orderSeg">
+            <button type="button" data-order="REVIEW_FIRST">复习先</button>
+            <button type="button" data-order="NEW_FIRST">新词先</button>
+            <button type="button" data-order="MIXED">混学</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <span class="setting-lbl">本组小结</span>
+          <div class="seg" id="summarySeg">
+            <button type="button" data-summary="0">隐藏</button>
+            <button type="button" data-summary="1">显示</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <span class="setting-lbl">字号大小</span>
+          <div class="seg" id="scaleSeg">
+            <button type="button" data-scale="0.88">小</button>
+            <button type="button" data-scale="1">中</button>
+            <button type="button" data-scale="1.12">大</button>
+          </div>
+        </div>
+
+        <div class="shortcut-line">
+          快捷键：<code>1</code>/<code>J</code> 认识 · <code>2</code>/<code>K</code> 不认识 · <code>Space</code> 下一个 · <code>9</code>/<code>L</code> 太简单 · <code>P</code>/<code>V</code> 发音
+        </div>
+
+        <div class="account-actions">
+          <button class="subtle-btn full" id="openCookieBtn" type="button">扫码登录 / 切换账号</button>
+          <button class="subtle-btn danger-outline" id="logoutBtn" type="button">退出</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 登录视图（复用 auth.js 的 #cookieModal ID 约定） -->
+    <section class="popover-pane" id="cookieModal" role="dialog" aria-labelledby="cookieModalTitle" hidden>
+      <div class="modal-header popover-drag">
+        <span class="modal-title" id="cookieModalTitle">扫码登录扇贝</span>
+        <button class="modal-close" id="cookieModalClose" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="qr-pane" id="qrPane">
+          <div class="qr-box" id="qrBox" title="点击刷新二维码">
+            <img class="qr-img" id="qrImg" alt="微信登录二维码" hidden>
+            <div class="qr-overlay" id="qrOverlay">加载二维码…</div>
+          </div>
+          <div class="qr-status" id="qrStatus">请使用微信扫一扫登录</div>
+        </div>
+
+        <div class="manual-pane" id="manualCookiePane" hidden>
+          <div class="cookie-tip">粘贴 <code>web.shanbay.com</code> 的 Cookie（含 <code>auth_token</code>）：</div>
+          <textarea class="cookie-input" id="cookieInput" spellcheck="false" placeholder='{"auth_token":"..."} 或 auth_token=xxx; userid=yyy'></textarea>
+          <div class="cookie-err" id="cookieErr" hidden></div>
+          <button class="subtle-btn primary full" id="saveCookieBtn" type="button">保存 Cookie</button>
+        </div>
+
+        <button class="mode-switch-link" id="toggleLoginModeBtn" type="button">改用手动粘贴 Cookie</button>
+      </div>
+    </section>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="./js/settings.js"></script>
+</body>
+</html>

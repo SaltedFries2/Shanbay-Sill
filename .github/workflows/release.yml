@@ -1,0 +1,101 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  publish-tauri:
+    name: Build (${{ matrix.platform }})
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            args: ''
+            targets: ''
+          - platform: macos-latest
+            args: '--target universal-apple-darwin'
+            targets: 'aarch64-apple-darwin,x86_64-apple-darwin'
+          - platform: ubuntu-22.04
+            args: ''
+            targets: ''
+
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+
+      - name: Install Linux WebKit2GTK dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Install Tauri CLI
+        run: npm ci
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Run JS unit tests (Linux)
+        if: matrix.platform == 'ubuntu-22.04'
+        run: node --test tests/core.test.mjs
+
+      - name: Build & Upload Tauri Bundles
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: 'Shanbay Sill v__VERSION__'
+          releaseBody: |
+            ## Shanbay Sill v__VERSION__
+
+            静默克制的扇贝单词全平台桌面小窗客户端（Tauri v2 + Rust + 原生 HTML/CSS/ESM）。
+
+            ### 主要特性
+            - **原生液态玻璃材质**：
+              - **Windows 10/11**：纯 Win32 `DXGI Desktop Duplication + D3D11 + DirectComposition + HLSL` 双槽同窗渲染（主窗与设置窗共享管线与桌面帧，无穿插分层、无四角蓝边/尖角阴影），支持 `0%–100%` 连续调节（`0%` 为零模糊、零着色的清透水晶折射态），静止时自动以可中断等待节流至 `30 Hz`；内置「允许截图」开关，开启后释放采集排除并切换为同着色器纯清透态。
+              - **macOS / Linux**：原生 `LiquidGlassClear` / `HudWindow` 或轻量化 CSS 透光材质。
+            - **8 款精选主题**：墨玉、松烟、雾蓝、暖炭、素白、宣纸、青瓷与跟随系统。
+            - **独立悬浮设置与登录窗**：不拉伸主背词窗尺寸，搭配 Anime.js v5 弹簧动效；支持空白处拖拽、八向缩放、快速双击最小化与一键置顶。
+            - **1:1 官方学习引擎与安全同步**：完整日内四态机（`0→1→2→3`）、9/17 插队步长、低水位 20 词预取、防抖合并与关窗强同步、永久封锁 `*/reinit`、无 BOM UTF-8 原子落盘。
+
+            ### 下载说明
+            - **Windows**：提供免管理员 NSIS 安装包、MSI 安装包以及单文件便携版 `Shanbay-Sill-__VERSION__-windows-x64-portable.exe`（附 `SHA256SUMS-windows.txt`）。
+            - **macOS**：Universal `.dmg`（同时支持 Apple Silicon 与 Intel）。
+            - **Linux**：`.AppImage` / `.deb`。
+
+            > 未配置商业代码签名证书，他机首次运行可能出现系统未签名提示，核对后信任即可。
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.args }}
+
+      - name: Upload Windows portable executable
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ver = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $tag = "v$ver"
+          $portable = "Shanbay-Sill-$ver-windows-x64-portable.exe"
+          $sums = "SHA256SUMS-windows.txt"
+          Copy-Item src-tauri/target/release/shanbay-sill.exe $portable
+          $hash = (Get-FileHash $portable -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText((Join-Path $PWD $sums), "$hash  $portable`n", [Text.UTF8Encoding]::new($false))
+          gh release upload $tag $portable $sums --clobber
