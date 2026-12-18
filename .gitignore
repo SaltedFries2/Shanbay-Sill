@@ -1,5 +1,11 @@
 # 本地登录态与运行数据（绝不入库）
 cookies.json
+bbdc-session.json
+bbdc-official.json
+bbdc-catalog.json
+bbdc-cookies.json
+bbdc-study.json
+bbdc-books/
 settings.json
 window.json
 *.log

@@ -145,6 +145,126 @@ test('engine: revert actions, queue switch boundary, and MIXED interleaving', ()
   assert.equal(p.c_items.length + p.c_items_known.length, 8);
 });
 
+test('engine (bbdc): Leitner 3-level new-word progression, level retention, and revert actions', () => {
+  const s = E.createSession({
+    bbdc: true,
+    queueData: { a_not_finished_items: makeItems('n', 12), c_not_finished_items: [] },
+    statusData: { a_count: 12, a_finished_count: 0, c_count: 0, c_finished_count: 0, date: '2026-12-18' },
+    studyOrder: E.STUDY_ORDER.NEW_FIRST,
+  });
+
+  // Level 0 初见点认识 + 标太简单 + 撤销太简单：必须恢复到认识预览态 (schedule=1, action='know') 而非退回正面
+  E.markKnow(s);
+  assert.equal(s.vocabUpdater.schedule, 1);
+  E.markTooSimple(s);
+  assert.equal(s.vocabUpdater.schedule, E.SCHEDULE.KNOWN);
+  const rev = E.revertSimple(s);
+  assert.equal(rev.backToTest, false);
+  assert.equal(s.vocabUpdater.schedule, 1);
+
+  // 第 1 次认识：0 -> 1，插回第 9 位 (index 8)，尚未毕业
+  const r1 = E.commitAndAdvance(s);
+  assert.equal(r1.action, 'know');
+  assert.equal(r1.committed.schedule, 1);
+  assert.equal(s.study.count.newFinished, 0);
+  assert.equal(s.queues[0].map(x => x.item_id).indexOf('n1'), 8);
+
+  // 把前 8 个词用太简单出队，让 n1 回到队首
+  for (let i = 0; i < 8; i++) {
+    E.markTooSimple(s);
+    const step = E.commitAndAdvance(s);
+    assert.equal(step.action, 'too_easy');
+  }
+  assert.equal(E.selectCurrent(s).item.item_id, 'n1');
+  assert.equal(E.selectCurrent(s).item.schedule, 1);
+
+  // 在 level 1 点不认识：必须保持当前级别 1（不退回 0），且 newFinished 保持之前已完结的 8 不增
+  E.markKnow(s);
+  E.revertToUnknow(s);
+  const rFail = E.commitAndAdvance(s);
+  assert.equal(rFail.action, 'unknow');
+  assert.equal(rFail.committed.schedule, 1);
+  assert.equal(s.study.count.newFinished, 8);
+
+  // 清空其余 3 个词，只剩 n1 连续通过 level 1 -> 2 -> 3 毕业
+  for (let i = 0; i < 3; i++) {
+    E.markTooSimple(s);
+    E.commitAndAdvance(s);
+  }
+  assert.equal(E.selectCurrent(s).item.item_id, 'n1');
+  E.markUnknow(s);
+  E.revertToKnow(s);
+  const r2 = E.commitAndAdvance(s);
+  assert.equal(r2.action, 'know');
+  assert.equal(r2.committed.schedule, 2);
+  assert.equal(r2.allEmpty, false);
+
+  E.markKnow(s);
+  const r3 = E.commitAndAdvance(s);
+  assert.equal(r3.action, 'know');
+  assert.equal(r3.committed.schedule, E.SCHEDULE.KNOWN);
+  assert.equal(r3.allEmpty, true);
+  assert.equal(s.study.count.newFinished, 12);
+});
+
+test('engine (bbdc): SuperMemory review offsets (10/15), 3-fail promotion, and mid-review resume', () => {
+  const cItems = makeItems('r', 20);
+  // r2 模拟重启后从服务端/本地恢复的 st=4 半程复习词 (r1=1, cFail=0, reSuccess=1, testMode=1)
+  cItems[1] = {
+    item_id: 'r2',
+    schedule: 2,
+    failed_count: 1,
+    type: 'c',
+    bbdcRev: { r1: 1, cFail: 0, reSuccess: 1, testMode: 1 },
+  };
+  const s = E.createSession({
+    bbdc: true,
+    queueData: { a_not_finished_items: [], c_not_finished_items: cItems },
+    statusData: { a_count: 0, c_count: 20, date: '2026-12-18' },
+    studyOrder: E.STUDY_ORDER.REVIEW_FIRST,
+  });
+
+  // r1 初见不认识：插回第 10 位 (index 9)
+  E.markUnknow(s);
+  const step1 = E.commitAndAdvance(s);
+  assert.equal(step1.action, 'unknow');
+  assert.equal(s.queues[0].map(x => x.item_id).indexOf('r1'), 9);
+
+  // r2 已处于 cFail=0 的二次确认态：一次认识即可直接毕业
+  assert.equal(E.selectCurrent(s).item.item_id, 'r2');
+  E.markKnow(s);
+  const stepR2 = E.commitAndAdvance(s);
+  assert.equal(stepR2.committed.schedule, E.SCHEDULE.KNOWN);
+  assert.equal(s.study.count.oldFinished, 1);
+
+  // 将 r3..r10 直接认识毕业（共 8 词），使 r1 回到队首
+  for (let i = 0; i < 8; i++) {
+    E.markKnow(s);
+    E.commitAndAdvance(s);
+  }
+  assert.equal(E.selectCurrent(s).item.item_id, 'r1');
+
+  // r1 第 2 次不认识 + 第 3 次不认识：触发 SuperMemory cFail >= 3 晋级清零 cFail，再点 1 次认识直接毕业
+  E.markUnknow(s);
+  E.commitAndAdvance(s);
+  while (E.selectCurrent(s).item.item_id !== 'r1') {
+    E.markKnow(s);
+    E.commitAndAdvance(s);
+  }
+  E.markUnknow(s);
+  const thirdFail = E.commitAndAdvance(s);
+  assert.equal(thirdFail.committed.schedule, E.SCHEDULE.TEST, '3rd consecutive fail resets cFail to 0');
+  while (E.selectCurrent(s).item.item_id !== 'r1') {
+    E.markKnow(s);
+    E.commitAndAdvance(s);
+  }
+  E.markKnow(s);
+  const grad = E.commitAndAdvance(s);
+  assert.equal(grad.committed.schedule, E.SCHEDULE.KNOWN);
+  assert.equal(grad.allEmpty, true);
+  assert.equal(s.study.count.oldFinished, 20);
+});
+
 // ---------------- api.js ----------------
 
 test('api: createClient catches IPC rejection and timeout without throwing', async () => {
@@ -176,6 +296,36 @@ test('api: createClient catches IPC rejection and timeout without throwing', asy
       args: { view: 'settings', closable: true, loggedIn: true, bookTitle: 'CET-6', toggle: true },
     },
     { cmd: 'dispatch_main_action', args: { action: { type: 'selectBook', bookId: 'b1' } } },
+  ]);
+
+  // 对称 BBDC IPC 路由与词典隔离：dictId === 'bbdc' 走 bbdc_fetch_words，其余走扇贝 fetch_words_batch
+  invoked.length = 0;
+  await recorder.bbdcBootstrap('MIXED', 20);
+  await recorder.fetchWordsBatch(['abandon', 'conduct'], 'bbdc', 'cet4');
+  await recorder.fetchWordsBatch(['101'], 'dict_sb', 'book_sb');
+  await recorder.bbdcStageAnswer({ item_id: 'conduct', item_type: 'a', action: 'know' });
+  await recorder.bbdcSync({ learning_time: 85 });
+  await recorder.bbdcGetBooks();
+  await recorder.bbdcSelectBook('cet6');
+  await recorder.bbdcNextTurn();
+  await recorder.bbdcStartQr();
+  await recorder.bbdcPollQr('wx-state', '408');
+  await recorder.bbdcLogout();
+  assert.deepEqual(invoked, [
+    { cmd: 'bbdc_bootstrap', args: { order: 'MIXED', prefetch: 20 } },
+    { cmd: 'bbdc_fetch_words', args: { ids: ['abandon', 'conduct'] } },
+    { cmd: 'fetch_words_batch', args: { ids: ['101'], dictId: 'dict_sb', bookId: 'book_sb' } },
+    {
+      cmd: 'bbdc_stage_answer',
+      args: { payload: { item_id: 'conduct', item_type: 'a', action: 'know' } },
+    },
+    { cmd: 'bbdc_sync', args: { payload: { learning_time: 85 } } },
+    { cmd: 'bbdc_get_books', args: undefined },
+    { cmd: 'bbdc_select_book', args: { bookId: 'cet6' } },
+    { cmd: 'bbdc_next_turn', args: undefined },
+    { cmd: 'bbdc_start_qr', args: undefined },
+    { cmd: 'bbdc_poll_qr', args: { uuid: 'wx-state', last: '408' } },
+    { cmd: 'bbdc_logout', args: undefined },
   ]);
 });
 

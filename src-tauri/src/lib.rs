@@ -2,12 +2,14 @@
 
 pub mod auth;
 pub mod baydecode;
+pub mod bbdc;
 pub mod gateway;
 pub mod liquid_glass;
 pub mod storage;
 pub mod window;
 
 use auth::{QrPollResponse, QrStartResponse, SaveCookiesResponse, WechatAuth};
+use bbdc::{BbdcAnswerResponse, BbdcGateway, StudyAnswerInput};
 use gateway::{
     BatchWordsResponse, BooksResponse, BootstrapResponse, ShanbayGateway, SimpleActionResponse,
     SyncRequest, SyncResponse,
@@ -73,6 +75,7 @@ pub struct AppState {
     pub popover_op: Arc<AsyncMutex<()>>,
     pub gateway: ShanbayGateway,
     pub auth: WechatAuth,
+    pub bbdc: BbdcGateway,
     pub closing_started: Arc<AtomicBool>,
     pub closing_ready: Arc<AtomicBool>,
     pub close_ack: Arc<Notify>,
@@ -195,6 +198,75 @@ fn save_cookies(state: State<'_, AppState>, raw: String) -> SaveCookiesResponse 
 #[tauri::command]
 fn logout(state: State<'_, AppState>) -> Result<(), String> {
     state.auth.logout()
+}
+
+// ---------------------------------------------------------------- 不背单词（官方 App 通道）对称 IPC
+
+#[tauri::command]
+async fn bbdc_start_qr(state: State<'_, AppState>) -> Result<QrStartResponse, String> {
+    Ok(state.bbdc.qr_start().await)
+}
+
+#[tauri::command]
+async fn bbdc_poll_qr(
+    state: State<'_, AppState>,
+    uuid: String,
+    last: Option<String>,
+) -> Result<QrPollResponse, String> {
+    Ok(state.bbdc.qr_poll(&uuid, last.as_deref()).await)
+}
+
+#[tauri::command]
+async fn bbdc_logout(state: State<'_, AppState>) -> Result<(), String> {
+    state.bbdc.logout().await
+}
+
+#[tauri::command]
+async fn bbdc_bootstrap(
+    state: State<'_, AppState>,
+    order: String,
+    prefetch: Option<usize>,
+) -> Result<BootstrapResponse, String> {
+    Ok(state.bbdc.bootstrap(&order, prefetch.unwrap_or(20)).await)
+}
+
+#[tauri::command]
+async fn bbdc_fetch_words(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> Result<BatchWordsResponse, String> {
+    Ok(state.bbdc.fetch_words_batch(&ids).await)
+}
+
+#[tauri::command]
+fn bbdc_stage_answer(state: State<'_, AppState>, payload: StudyAnswerInput) -> BbdcAnswerResponse {
+    state.bbdc.stage_answer(payload)
+}
+
+#[tauri::command]
+async fn bbdc_sync(
+    state: State<'_, AppState>,
+    payload: SyncRequest,
+) -> Result<SyncResponse, String> {
+    Ok(state.bbdc.sync_queue(payload).await)
+}
+
+#[tauri::command]
+async fn bbdc_get_books(state: State<'_, AppState>) -> Result<BooksResponse, String> {
+    Ok(state.bbdc.get_books().await)
+}
+
+#[tauri::command]
+async fn bbdc_select_book(
+    state: State<'_, AppState>,
+    book_id: String,
+) -> Result<SimpleActionResponse, String> {
+    Ok(state.bbdc.select_book(&book_id).await)
+}
+
+#[tauri::command]
+async fn bbdc_next_turn(state: State<'_, AppState>) -> Result<SimpleActionResponse, String> {
+    Ok(state.bbdc.next_turn().await)
 }
 
 #[tauri::command]
@@ -588,6 +660,7 @@ pub fn run() {
                 Arc::clone(&cookies),
                 Arc::clone(&logger),
             )?;
+            let bbdc = BbdcGateway::new(data_dir.clone(), Arc::clone(&logger))?;
 
             let init_settings = settings.get();
             let popover_state = Arc::new(Mutex::new(PopoverPayload::default()));
@@ -658,6 +731,7 @@ pub fn run() {
                 popover_op: Arc::new(AsyncMutex::new(())),
                 gateway,
                 auth,
+                bbdc,
                 closing_started: Arc::new(AtomicBool::new(false)),
                 closing_ready: Arc::new(AtomicBool::new(false)),
                 close_ack: Arc::new(Notify::new()),
@@ -759,6 +833,7 @@ pub fn run() {
                     let ack = Arc::clone(&state.close_ack);
                     let ready = Arc::clone(&state.closing_ready);
                     let gw = state.gateway.clone();
+                    let bbdc_gw = state.bbdc.clone();
                     let glass = Arc::clone(&state.glass);
                     let target = web_win.clone();
                     let app_handle = app.clone();
@@ -774,7 +849,10 @@ pub fn run() {
                         if !ready.load(Ordering::SeqCst) {
                             let _ = tokio::time::timeout(CLOSE_FLUSH_TIMEOUT, notified).await;
                         }
-                        gw.wait_for_inflight_sync(INFLIGHT_SYNC_GRACE).await;
+                        tokio::join!(
+                            gw.wait_for_inflight_sync(INFLIGHT_SYNC_GRACE),
+                            bbdc_gw.wait_for_inflight_sync(INFLIGHT_SYNC_GRACE),
+                        );
                         glass.shutdown();
                         if let Some(pop) = pop_opt {
                             let _ = pop.destroy();
@@ -799,6 +877,16 @@ pub fn run() {
             poll_qr,
             save_cookies,
             logout,
+            bbdc_start_qr,
+            bbdc_poll_qr,
+            bbdc_logout,
+            bbdc_bootstrap,
+            bbdc_fetch_words,
+            bbdc_stage_answer,
+            bbdc_sync,
+            bbdc_get_books,
+            bbdc_select_book,
+            bbdc_next_turn,
             get_window_state,
             toggle_topmost,
             set_chrome_theme,

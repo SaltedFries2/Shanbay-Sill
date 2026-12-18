@@ -4,11 +4,11 @@
 
 # Shanbay Sill
 
-**静默克制的扇贝单词全平台桌面小窗客户端**
+**静默克制的扇贝单词 & 不背单词全平台桌面小窗客户端**
 
-窗台一隅的轻量化背词伙伴 —— 基于 **Tauri v2 + Rust + 零框架原生前端**，1:1 复刻扇贝官方 `wordsweb` 学习状态机，内置原生液态玻璃引擎与 8 款精选主题。
+窗台一隅的轻量化背词伙伴 —— 基于 **Tauri v2 + Rust + 零框架原生前端**，1:1 复刻扇贝官方 `wordsweb` 与不背单词官方 App（`LeitnerCard` + `SuperMemory`）学习状态机，内置原生液态玻璃引擎与 8 款精选主题。
 
-[![Release](https://img.shields.io/badge/release-v1.2.1-2b9e84?style=flat-square)](https://github.com/SaltedFries2/Shanbay-Sill/releases)
+[![Release](https://img.shields.io/badge/release-v2.0.0-2b9e84?style=flat-square)](https://github.com/SaltedFries2/Shanbay-Sill/releases)
 [![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-4a6fa5?style=flat-square)](#安装与使用)
 [![Tauri](https://img.shields.io/badge/Tauri-v2-f2a65a?style=flat-square)](https://v2.tauri.app/)
 [![Rust](https://img.shields.io/badge/Rust-1.77.2%2B-c2633e?style=flat-square)](https://www.rust-lang.org/)
@@ -22,7 +22,7 @@
 
 </div>
 
-> **免责声明**：本项目为个人自用与学习交流的非官方第三方桌面客户端，与扇贝网无任何隶属关系。本地不内置词库数据库，全部跨天记忆曲线与进度仍由扇贝官方后端结算。
+> **免责声明**：本项目为个人自用与学习交流的非官方第三方桌面客户端，与扇贝网及不背单词（朗易思听）无任何隶属关系。全部登录凭据仅保存在本地应用数据目录，跨天记忆曲线与进度直接与所选官方后端同步结算。
 
 ---
 
@@ -50,12 +50,12 @@
 - **0 依赖、无本地端口**
   - 复用系统原生 WebView（WebView2 / WKWebView / WebKitGTK），Windows 单文件可执行程序约 **5 MB**，无需 Python 或 .NET 运行时。
   - 前后端全部通过 Tauri IPC（`invoke` / `emit_to`）通信，不监听本地 HTTP 端口，无 CORS 与端口冲突。
-- **1:1 官方学习引擎与数据安全**
-  - [engine.js](ui/js/engine.js) 完整复刻官方日内四态机（`INIT(0) → UNKNOWN(1) → TEST(2) → KNOWN(3)`）、9/17 步长插队、`failed_count` 累加（`+1` / `+0.5` / `-1`）与 7 词小结边界。
-  - 首屏 `bootstrap` 在队列到达瞬间并行预取前 20 词；低水位（`<6`）自动满额 20 词去重预取。
-  - 3 秒防抖合并 + 切书 / 小结 / 隐藏 / 完成 / 关窗强同步（拦截 `×`、`Alt+F4`、`Cmd+Q`，等待同步完成后再退出）。
-  - 强类型接口白名单 + 循环 URL 解码物理封锁 `*/reinit`（防止误清空整本词书）；`learning_time` 按 `(book, date)` 单调不减并配合 60 秒活跃交互检测；无 BOM UTF-8 原子落盘与滚动日志 `app.log`。
-- **内置微信扫码登录**：支持微信扫码自动换取并持久化全站 Cookie，同时保留手动粘贴 Cookie（JSON 或 `Cookie:` 字符串）与退出登录。
+- **双平台 1:1 官方学习引擎与多重防清空保护**
+  - **扇贝单词**：[engine.js](ui/js/engine.js) + [gateway.rs](src-tauri/src/gateway.rs) 完整复刻官方日内四态机（`INIT(0) → UNKNOWN(1) → TEST(2) → KNOWN(3)`）、9/17 步长插队与 `failed_count` 累加；物理封锁 `*/reinit`。
+  - **不背单词（v2.0 新增）**：[bbdc.rs](src-tauri/src/bbdc.rs) + [engine.js](ui/js/engine.js) 1:1 对齐官方 App v3 加密协议（HMAC-SHA1 + AES-256-CBC + `v3_security` 轮换）、`LeitnerCardInMemoryImp` 新词三级递进与 `SuperMemoryInMemoryImp` 动态间隔算法；单请求聚合词义发音与**单条 `<vocab>` 高亮双语例句** + 本地持久化词典缓存；物理封锁 `remove-wordbook` / `reset-logs` / `st=0` 重置记录与未完成基线拉取前的盲写覆盖。
+  - **0ms 无感切词与强同步**：首屏 `bootstrap` 并行拉取并内联预取前 20 词，低水位（`<6`）自动满额 20 词去重预取；答题纯内存 `O(1)` 推进 + 3 秒防抖合并 + 切书 / 小结 / 隐藏 / 完成 / 关窗强同步（拦截 `×`、`Alt+F4`、`Cmd+Q`，等待双端在途同步完成后再退出）。
+  - **隐私隔离与脱敏**：公共词典查询使用独立无 Cookie、禁重定向客户端并剔除匿名设备硬件指纹；`app.log` 自动对全部 `token` / `secret` / `cookie` / `unionid` 脱敏。
+- **内置双平台微信扫码登录**：设置页顶部一键切换「扇贝 / 不背单词」，各自独立持久化登录凭据，扇贝同时保留手动粘贴 Cookie 导入。
 
 ---
 
@@ -87,11 +87,11 @@ Windows 公开且不注入系统进程的 API 无法同时实现“实时采样�
 
 ## 安装与使用
 
-前往 [**Releases**](https://github.com/SaltedFries2/Shanbay-Sill/releases) 下载 `v1.2.1` 对应平台安装包：
+前往 [**Releases**](https://github.com/SaltedFries2/Shanbay-Sill/releases) 下载 `v2.0.0` 对应平台安装包：
 
 - **Windows (x64)**
   - 免管理员 NSIS 安装包（`*-setup.exe`）或 `.msi` 安装包（缺少 WebView2 时自动引导安装）。
-  - 单文件便携版 `Shanbay-Sill-1.2.1-windows-x64-portable.exe`（可对照 `SHA256SUMS-windows.txt` 校验）。
+  - 单文件便携版 `Shanbay-Sill-2.0.0-windows-x64-portable.exe`（可对照 `SHA256SUMS-windows.txt` 校验）。
   - *旧版兼容*：首次启动若新数据目录无 `cookies.json` / `window.json`，会自动从 `%LOCALAPPDATA%\shanbay-mini-app\` 或程序同目录只读复制迁移。
 - **macOS (Universal)**：`.dmg`（同时支持 Apple Silicon 与 Intel）。
 - **Linux**：`.AppImage` / `.deb`。
@@ -120,9 +120,10 @@ Windows 公开且不注入系统进程的 API 无法同时实现“实时采样�
 │   ├── capabilities/default.json
 │   ├── icons/                     # 全平台应用图标
 │   └── src/
-│       ├── main.rs / lib.rs       # 入口、单实例、IPC 命令与关窗强同步拦截
-│       ├── gateway.rs             # 官方 API 异步网关、白名单与 reinit 封锁
-│       ├── baydecode.rs           # 响应解码器（TinyMT + 扁平 Base32 前缀树）
+│       ├── main.rs / lib.rs       # 入口、单实例、双平台 IPC 命令与关窗强同步拦截
+│       ├── gateway.rs             # 扇贝官方 API 异步网关、白名单与 reinit 封锁
+│       ├── bbdc.rs                # 不背单词官方 v3 网关、Leitner/SuperMemory 引擎与词典缓存
+│       ├── baydecode.rs           # 扇贝响应解码器（TinyMT + 扁平 Base32 前缀树）
 │       ├── auth.rs                # 微信扫码异步长轮询与 Cookie 持久化
 │       ├── storage.rs             # 无 BOM UTF-8 原子存储、旧数据迁移与滚动日志
 │       ├── window.rs              # UI 线程单写者 DWM/外观同步、浮窗锚定与 DPI 恢复

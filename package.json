@@ -2,7 +2,7 @@
   "name": "shanbay-sill",
   "private": true,
   "type": "module",
-  "version": "1.2.1",
+  "version": "2.0.0",
   "license": "MIT",
   "description": "A quiet, borderless desktop companion for Shanbay vocabulary.",
   "scripts": {

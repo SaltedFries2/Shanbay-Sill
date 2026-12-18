@@ -1386,6 +1386,13 @@ body:hover .quiet-chip,
   box-shadow: 0 1px 4px rgba(15, 20, 26, 0.22);
 }
 
+.provider-hint {
+  margin: -5px 0 1px;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--text-faint);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

@@ -19,16 +19,17 @@ fn lock_unpoisoned<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn read_json_bom_safe<T: DeserializeOwned>(path: &Path) -> Option<T> {
+pub fn read_json_bom_safe<T: DeserializeOwned>(path: &Path) -> Option<T> {
     let raw = fs::read_to_string(path).ok()?;
     let trimmed = raw.trim_start_matches('\u{feff}');
     serde_json::from_str(trimmed).ok()
 }
 
-pub fn atomic_write_json<T: Serialize>(
+fn atomic_write_bytes(
     path: &Path,
-    value: &T,
+    bytes: &[u8],
     restricted: bool,
+    sync_disk: bool,
 ) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -36,7 +37,6 @@ pub fn atomic_write_json<T: Serialize>(
         }
     }
 
-    let bytes = serde_json::to_vec_pretty(value).map_err(|e| format!("serialize failed: {e}"))?;
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -56,10 +56,12 @@ pub fn atomic_write_json<T: Serialize>(
         }
         #[cfg(not(unix))]
         let _ = restricted;
-        f.write_all(&bytes)?;
+        f.write_all(bytes)?;
         f.write_all(b"\n")?;
         f.flush()?;
-        let _ = f.sync_data();
+        if sync_disk {
+            let _ = f.sync_data();
+        }
         Ok(())
     })();
 
@@ -75,7 +77,93 @@ pub fn atomic_write_json<T: Serialize>(
     Ok(())
 }
 
+pub fn atomic_write_json<T: Serialize>(
+    path: &Path,
+    value: &T,
+    restricted: bool,
+) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(value).map_err(|e| format!("serialize failed: {e}"))?;
+    atomic_write_bytes(path, &bytes, restricted, true)
+}
+
+pub fn atomic_write_json_compact<T: Serialize>(
+    path: &Path,
+    value: &T,
+    restricted: bool,
+    sync_disk: bool,
+) -> Result<(), String> {
+    let bytes = serde_json::to_vec(value).map_err(|e| format!("serialize failed: {e}"))?;
+    atomic_write_bytes(path, &bytes, restricted, sync_disk)
+}
+
 // ---------------------------------------------------------------- 日志
+
+/// 自动遮蔽日志中可能由上游错误或异常栈携带的敏感键值，杜绝凭据落入 `app.log`。
+pub fn redact_sensitive_log(input: &str) -> String {
+    const KEYS: [&str; 12] = [
+        "auth_token",
+        "access_token",
+        "user_secret",
+        "user_token",
+        "jsessionid",
+        "csrftoken",
+        "wx_code",
+        "unionid",
+        "union_id",
+        "openid",
+        "secret",
+        "token",
+    ];
+    let mut out = input.to_string();
+    for key in KEYS {
+        let mut search_from = 0usize;
+        while search_from < out.len() {
+            let lower = out[search_from..].to_ascii_lowercase();
+            let Some(rel) = lower.find(key) else {
+                break;
+            };
+            let idx = search_from + rel;
+            let prev_ok = idx == 0
+                || !out.as_bytes()[idx - 1].is_ascii_alphanumeric()
+                    && out.as_bytes()[idx - 1] != b'_';
+            let after_key = idx + key.len();
+            if !prev_ok || after_key >= out.len() {
+                search_from = after_key;
+                continue;
+            }
+            let rest = &out[after_key..];
+            let trimmed = rest.trim_start_matches([' ', '"', '\'']);
+            if let Some(after_sep) = trimmed
+                .strip_prefix('=')
+                .or_else(|| trimmed.strip_prefix(':'))
+            {
+                let sep_offset = rest.len() - after_sep.len();
+                let val_start = after_key + sep_offset;
+                let bytes = out.as_bytes();
+                let mut p = val_start;
+                while p < bytes.len() && matches!(bytes[p], b' ' | b'"' | b'\'') {
+                    p += 1;
+                }
+                let secret_start = p;
+                while p < bytes.len()
+                    && !matches!(
+                        bytes[p],
+                        b'&' | b';' | b' ' | b'"' | b'\'' | b',' | b'}' | b')' | b'\r' | b'\n'
+                    )
+                {
+                    p += 1;
+                }
+                if p > secret_start {
+                    out.replace_range(secret_start..p, "***");
+                    search_from = secret_start + 3;
+                    continue;
+                }
+            }
+            search_from = after_key;
+        }
+    }
+    out
+}
 
 pub struct AppLogger {
     path: PathBuf,
@@ -101,7 +189,8 @@ impl AppLogger {
                 let _ = fs::rename(&self.path, backup);
             }
         }
-        let clean: String = msg
+        let redacted = redact_sensitive_log(msg);
+        let clean: String = redacted
             .chars()
             .take(1000)
             .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
@@ -328,6 +417,8 @@ pub struct AppSettings {
     pub font_scale: f64,
     pub mask_word: bool,
     pub mask_def: bool,
+    /// 账号平台：`shanbay`（默认，完全兼容旧配置）或 `bbdc`（不背单词官方 App 通道）。
+    pub provider: String,
 }
 
 impl Default for AppSettings {
@@ -344,6 +435,7 @@ impl Default for AppSettings {
             font_scale: 1.0,
             mask_word: false,
             mask_def: true,
+            provider: "shanbay".to_string(),
         }
     }
 }
@@ -370,6 +462,9 @@ impl AppSettings {
             "REVIEW_FIRST" | "NEW_FIRST" | "MIXED"
         ) {
             self.study_order = "REVIEW_FIRST".to_string();
+        }
+        if !matches!(self.provider.as_str(), "shanbay" | "bbdc") {
+            self.provider = "shanbay".to_string();
         }
         if !self.font_scale.is_finite() {
             self.font_scale = 1.0;
@@ -615,6 +710,34 @@ mod tests {
                 .unwrap();
             assert_eq!(kept.theme, name);
         }
+        let bbdc_saved = store
+            .save(AppSettings {
+                provider: "bbdc".into(),
+                ..AppSettings::default()
+            })
+            .unwrap();
+        assert_eq!(bbdc_saved.provider, "bbdc");
+        let fallback_saved = store
+            .save(AppSettings {
+                provider: "unknown".into(),
+                ..AppSettings::default()
+            })
+            .unwrap();
+        assert_eq!(fallback_saved.provider, "shanbay");
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn logger_redacts_sensitive_tokens_and_secrets() {
+        let raw = "url?token=abcd1234&secret=xyz987&wx_code=code001; auth_token=shanbay_tok {\"access_token\":\"wx_acc\",\"openid\":\"oid_1\"}";
+        let masked = redact_sensitive_log(raw);
+        assert!(!masked.contains("abcd1234"), "{masked}");
+        assert!(!masked.contains("xyz987"), "{masked}");
+        assert!(!masked.contains("code001"), "{masked}");
+        assert!(!masked.contains("shanbay_tok"), "{masked}");
+        assert!(!masked.contains("wx_acc"), "{masked}");
+        assert!(!masked.contains("oid_1"), "{masked}");
+        assert!(masked.contains("token=***"));
+        assert!(masked.contains("secret=***"));
     }
 }

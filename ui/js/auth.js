@@ -1,10 +1,31 @@
 /**
- * 登录弹窗控制器：微信扫码异步长轮询 + 手动粘贴 Cookie 兜底。
+ * 登录弹窗控制器：扇贝 / 不背单词双通道微信扫码异步长轮询 + 扇贝手动粘贴 Cookie 兜底。
  */
 
-export function createAuthController({ api, $, onLoggedIn, closeModal, toast }) {
+export function createAuthController({
+  api,
+  $,
+  onLoggedIn,
+  closeModal,
+  toast,
+  getProvider = () => 'shanbay',
+}) {
   let pollToken = 0;
   let manualMode = false;
+
+  const isBbdc = () => getProvider() === 'bbdc';
+  const providerName = () => (isBbdc() ? '不背单词' : '扇贝');
+
+  function syncLabels() {
+    const bbdc = isBbdc();
+    const name = providerName();
+    if (bbdc) manualMode = false;
+    $('#cookieModalTitle').textContent = manualMode ? '手动粘贴 Cookie' : `扫码登录${name}`;
+    $('#toggleLoginModeBtn').hidden = bbdc;
+    $('#toggleLoginModeBtn').textContent = manualMode ? '返回微信扫码登录' : '改用手动粘贴 Cookie';
+    const stEl = $('#qrStatus');
+    if (stEl) stEl.textContent = `请使用微信扫一扫登录${name}`;
+  }
 
   function stop() {
     pollToken += 1;
@@ -16,13 +37,14 @@ export function createAuthController({ api, $, onLoggedIn, closeModal, toast }) 
     const imgEl = $('#qrImg');
     const ovEl = $('#qrOverlay');
     const stEl = $('#qrStatus');
+    const bbdc = isBbdc();
 
     imgEl.hidden = true;
     ovEl.hidden = false;
     ovEl.textContent = '获取二维码…';
-    stEl.textContent = '请使用微信扫一扫登录';
+    stEl.textContent = `请使用微信扫一扫登录${providerName()}`;
 
-    const startRes = await api.startQr();
+    const startRes = bbdc ? await api.bbdcStartQr() : await api.startQr();
     if (myToken !== pollToken) return;
     if (!startRes || !startRes.ok || !startRes.uuid) {
       ovEl.textContent = '获取失败 · 点击重试';
@@ -38,7 +60,9 @@ export function createAuthController({ api, $, onLoggedIn, closeModal, toast }) 
     let lastCode = '';
 
     while (myToken === pollToken && !$('#cookieModal').hidden && !manualMode) {
-      const pollRes = await api.pollQr(uuid, lastCode);
+      const pollRes = bbdc
+        ? await api.bbdcPollQr(uuid, lastCode)
+        : await api.pollQr(uuid, lastCode);
       if (myToken !== pollToken) return;
 
       if (!pollRes || pollRes._ipcError) {
@@ -47,7 +71,10 @@ export function createAuthController({ api, $, onLoggedIn, closeModal, toast }) 
       }
 
       const status = pollRes.status;
-      if (status === 'waiting') continue;
+      if (status === 'waiting') {
+        if (bbdc) await new Promise(r => setTimeout(r, 400));
+        continue;
+      }
 
       if (status === 'scanned') {
         lastCode = '404';
@@ -59,7 +86,7 @@ export function createAuthController({ api, $, onLoggedIn, closeModal, toast }) 
       if (status === 'confirmed') {
         ovEl.hidden = false;
         ovEl.textContent = '登录成功！';
-        stEl.textContent = 'Cookie 已保存，正在进入词书…';
+        stEl.textContent = '登录态已保存，正在进入词书…';
         toast('扫码登录成功');
         stop();
         closeModal('cookieModal');
@@ -87,11 +114,10 @@ export function createAuthController({ api, $, onLoggedIn, closeModal, toast }) 
   }
 
   function setMode(manual) {
-    manualMode = Boolean(manual);
+    manualMode = isBbdc() ? false : Boolean(manual);
     $('#qrPane').hidden = manualMode;
     $('#manualCookiePane').hidden = !manualMode;
-    $('#cookieModalTitle').textContent = manualMode ? '手动粘贴 Cookie' : '扫码登录扇贝';
-    $('#toggleLoginModeBtn').textContent = manualMode ? '返回微信扫码登录' : '改用手动粘贴 Cookie';
+    syncLabels();
     if (manualMode) {
       stop();
     } else if (!$('#cookieModal').hidden) {
@@ -100,6 +126,7 @@ export function createAuthController({ api, $, onLoggedIn, closeModal, toast }) 
   }
 
   async function submitManualCookie() {
+    if (isBbdc()) return;
     const btn = $('#saveCookieBtn');
     const raw = $('#cookieInput').value.trim();
     const errEl = $('#cookieErr');
@@ -129,7 +156,9 @@ export function createAuthController({ api, $, onLoggedIn, closeModal, toast }) 
     $('#qrBox').onclick = () => {
       if (!$('#qrOverlay').hidden) startQrFlow();
     };
-    $('#toggleLoginModeBtn').onclick = () => setMode(!manualMode);
+    $('#toggleLoginModeBtn').onclick = () => {
+      if (!isBbdc()) setMode(!manualMode);
+    };
     $('#saveCookieBtn').onclick = submitManualCookie;
   }
 

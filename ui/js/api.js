@@ -34,7 +34,9 @@ export function createClient(invokeFn, { timeoutMs = 25000 } = {}) {
     saveSettings: settings => call('save_settings', { settings }, 5000),
     bootstrap: (order, prefetch = 20) => call('bootstrap', { order, prefetch }, 35000),
     fetchWordsBatch: (ids, dictId, bookId) =>
-      call('fetch_words_batch', { ids, dictId: dictId || '', bookId: bookId || '' }, 25000),
+      dictId === 'bbdc'
+        ? call('bbdc_fetch_words', { ids }, 25000)
+        : call('fetch_words_batch', { ids, dictId: dictId || '', bookId: bookId || '' }, 25000),
     syncQueue: payload => call('sync_queue', { payload }, 30000),
     getBooks: () => call('get_books', undefined, 20000),
     selectBook: bookId => call('select_book', { bookId }, 20000),
@@ -43,6 +45,15 @@ export function createClient(invokeFn, { timeoutMs = 25000 } = {}) {
     pollQr: (uuid, last) => call('poll_qr', { uuid, last: last || null }, 22000),
     saveCookies: raw => call('save_cookies', { raw }, 5000),
     logout: () => call('logout', undefined, 5000),
+    bbdcBootstrap: (order, prefetch = 20) => call('bbdc_bootstrap', { order, prefetch }, 35000),
+    bbdcStageAnswer: payload => call('bbdc_stage_answer', { payload }, 5000),
+    bbdcSync: payload => call('bbdc_sync', { payload }, 30000),
+    bbdcGetBooks: () => call('bbdc_get_books', undefined, 35000),
+    bbdcSelectBook: bookId => call('bbdc_select_book', { bookId }, 35000),
+    bbdcNextTurn: () => call('bbdc_next_turn', undefined, 15000),
+    bbdcStartQr: () => call('bbdc_start_qr', undefined, 30000),
+    bbdcPollQr: (uuid, last) => call('bbdc_poll_qr', { uuid, last: last || null }, 65000),
+    bbdcLogout: () => call('bbdc_logout', undefined, 10000),
     getWindowState: () => call('get_window_state', undefined, 3000),
     toggleTopmost: () => call('toggle_topmost', undefined, 3000),
     setChromeTheme: (theme, material, opacity, allowCapture) =>

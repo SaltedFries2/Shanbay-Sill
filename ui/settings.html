@@ -17,6 +17,15 @@
       </div>
       <div class="modal-body">
         <div class="setting-row">
+          <span class="setting-lbl">账号平台</span>
+          <div class="seg" id="providerSeg" role="radiogroup" aria-label="账号平台">
+            <button type="button" role="radio" data-provider-opt="shanbay">扇贝</button>
+            <button type="button" role="radio" data-provider-opt="bbdc">不背单词</button>
+          </div>
+        </div>
+        <div class="provider-hint" id="providerHint">扇贝模式：官方 wordsweb 四态引擎与云端进度同步。</div>
+
+        <div class="setting-row">
           <span class="setting-lbl">当前词书</span>
           <select class="book-select" id="bookSelect">
             <option value="">读取中…</option>

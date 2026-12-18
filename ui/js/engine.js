@@ -48,9 +48,18 @@ export function sanitizeItem(raw, typeTag) {
   if (typeTag || raw.type) {
     item.type = typeTag || raw.type;
   }
+  if (raw.bbdcRev && typeof raw.bbdcRev === 'object') {
+    item.bbdcRev = {
+      r1: Number(raw.bbdcRev.r1) || 0,
+      cFail: Number(raw.bbdcRev.cFail) || 0,
+      reSuccess: Number(raw.bbdcRev.reSuccess) || 0,
+      testMode: Number(raw.bbdcRev.testMode) || 0,
+    };
+  }
   if (item.schedule === SCHEDULE.KNOWN || item.failed_count === -1) {
     item.schedule = SCHEDULE.INIT;
     item.failed_count = 0;
+    delete item.bbdcRev;
   }
   return item;
 }
@@ -110,6 +119,8 @@ export function createSession(opts) {
 
   return {
     studyOrder: order,
+    bbdc: Boolean(opts && opts.bbdc),
+    pendingAction: '',
     queues: buildQueues(aItems, cItems, order),
     finishedNewVocabs: [],
     finishedOldVocabs: [],
@@ -141,6 +152,7 @@ export function setStudyOrder(session, newOrder) {
   session.studyOrder = newOrder;
   session.queues = buildQueues(aRemaining, cRemaining, newOrder);
   session.vocabUpdater = {};
+  session.pendingAction = '';
   session.markedSimpleFromKnown = false;
   return session;
 }
@@ -179,17 +191,72 @@ export function listPendingIds(session) {
   return ids;
 }
 
-function nextScheduleFor(item, action) {
+// 1:1 对应不背单词官方 SuperMemoryInMemoryImp.reviewTheWord 的会话内状态推进，确保前端出队与后端结算严格同构。
+function stepBbdcReview(rawRev, action) {
+  const rev = rawRev
+    ? {
+        r1: Number(rawRev.r1) || 0,
+        cFail: Number(rawRev.cFail) || 0,
+        reSuccess: Number(rawRev.reSuccess) || 0,
+        testMode: Number(rawRev.testMode) || 0,
+      }
+    : { r1: 0, cFail: 0, reSuccess: 0, testMode: 0 };
+  const code = action === 'know' ? 3 : 1;
+  const oldMode = rev.testMode;
+  let r2;
+  if (rev.r1 === 0) {
+    rev.r1 = code;
+    r2 = code;
+    rev.cFail = 0;
+    if (code === 1) rev.cFail += 1;
+  } else {
+    r2 = rev.cFail > 0 && code === 3 ? 2 : code;
+    if (code === 1) {
+      rev.cFail += 1;
+      if (rev.cFail >= 3 && rev.testMode !== 2) {
+        rev.reSuccess += 1;
+      }
+    }
+    if (r2 === 2) rev.reSuccess += 1;
+  }
+  rev.testMode = r2 === 3 ? 3 : Math.min(3, Math.max(0, rev.reSuccess));
+  if (oldMode !== rev.testMode) rev.cFail = 0;
+  if (rev.testMode === 3) {
+    return {
+      schedule: SCHEDULE.KNOWN,
+      bbdcRev: { r1: 0, cFail: 0, reSuccess: 0, testMode: 0 },
+    };
+  }
+  return {
+    schedule: rev.cFail === 0 ? SCHEDULE.TEST : SCHEDULE.UNKNOWN,
+    bbdcRev: rev,
+  };
+}
+
+function nextUpdateFor(item, action, bbdc = false) {
   const cur = item && TRANSITIONS[item.schedule] ? item.schedule : SCHEDULE.INIT;
-  return TRANSITIONS[cur][action];
+  if (bbdc && item) {
+    // 不背单词官方新词引擎 (LeitnerCardInMemoryImp)：需连续通过 level 1 -> 2 -> 3 三级认识，不认识保持当前级别。
+    if (item.type === 'a') {
+      const level = Math.min(2, Math.max(0, Number.isFinite(item.schedule) ? item.schedule : 0));
+      return {
+        schedule: action === 'know' ? (level >= 2 ? SCHEDULE.KNOWN : level + 1) : level,
+      };
+    }
+    if (item.type === 'c') {
+      return stepBbdcReview(item.bbdcRev, action);
+    }
+  }
+  return { schedule: TRANSITIONS[cur][action] };
 }
 
 export function markKnow(session) {
   const { item } = selectCurrent(session);
   if (!item) return null;
   session.markedSimpleFromKnown = false;
+  session.pendingAction = 'know';
   session.vocabUpdater = {
-    schedule: nextScheduleFor(item, 'know'),
+    ...nextUpdateFor(item, 'know', session.bbdc),
     failed_count: item.failed_count || 0,
   };
   return { ...item, ...session.vocabUpdater };
@@ -199,8 +266,9 @@ export function markHint(session) {
   const { item } = selectCurrent(session);
   if (!item) return null;
   session.markedSimpleFromKnown = false;
+  session.pendingAction = 'unknow';
   session.vocabUpdater = {
-    schedule: nextScheduleFor(item, 'unknow'),
+    ...nextUpdateFor(item, 'unknow', session.bbdc),
     failed_count: (item.failed_count || 0) + 1,
   };
   return { ...item, ...session.vocabUpdater };
@@ -220,8 +288,9 @@ export function markForget(session) {
     session.vocabUpdater.failed_count !== undefined
       ? session.vocabUpdater.failed_count
       : (item.failed_count || 0) + 1;
+  session.pendingAction = 'unknow';
   session.vocabUpdater = {
-    schedule: nextScheduleFor(item, 'unknow'),
+    ...nextUpdateFor(item, 'unknow', session.bbdc),
     failed_count: baseFailed + 0.5,
   };
   return { ...item, ...session.vocabUpdater };
@@ -231,8 +300,9 @@ export function markUnknow(session) {
   const { item } = selectCurrent(session);
   if (!item) return null;
   session.markedSimpleFromKnown = false;
+  session.pendingAction = 'unknow';
   session.vocabUpdater = {
-    schedule: nextScheduleFor(item, 'unknow'),
+    ...nextUpdateFor(item, 'unknow', session.bbdc),
     failed_count: (item.failed_count || 0) + 1,
   };
   return { ...item, ...session.vocabUpdater };
@@ -241,7 +311,9 @@ export function markUnknow(session) {
 export function markTooSimple(session) {
   const { item } = selectCurrent(session);
   if (!item) return null;
-  session.markedSimpleFromKnown = session.vocabUpdater.schedule === SCHEDULE.KNOWN;
+  session.markedSimpleFromKnown =
+    session.pendingAction === 'know' || session.vocabUpdater.schedule === SCHEDULE.KNOWN;
+  session.pendingAction = 'too_easy';
   session.vocabUpdater = {
     schedule: SCHEDULE.KNOWN,
     failed_count: -1,
@@ -254,13 +326,15 @@ export function revertSimple(session) {
   if (!item) return { backToTest: false };
   if (session.markedSimpleFromKnown) {
     session.markedSimpleFromKnown = false;
+    session.pendingAction = 'know';
     session.vocabUpdater = {
-      schedule: SCHEDULE.KNOWN,
+      ...nextUpdateFor(item, 'know', session.bbdc),
       failed_count: item.failed_count || 0,
     };
     return { backToTest: false, preview: { ...item, ...session.vocabUpdater } };
   }
   session.markedSimpleFromKnown = false;
+  session.pendingAction = '';
   session.vocabUpdater = {};
   return { backToTest: true, preview: { ...item } };
 }
@@ -269,8 +343,9 @@ export function revertToUnknow(session) {
   const { item } = selectCurrent(session);
   if (!item) return null;
   session.markedSimpleFromKnown = false;
+  session.pendingAction = 'unknow';
   session.vocabUpdater = {
-    schedule: SCHEDULE.UNKNOWN,
+    ...nextUpdateFor(item, 'unknow', session.bbdc),
     failed_count: (item.failed_count || 0) + 1,
   };
   return { ...item, ...session.vocabUpdater };
@@ -280,8 +355,9 @@ export function revertToKnow(session) {
   const { item } = selectCurrent(session);
   if (!item) return null;
   session.markedSimpleFromKnown = false;
+  session.pendingAction = 'know';
   session.vocabUpdater = {
-    schedule: nextScheduleFor(item, 'know'),
+    ...nextUpdateFor(item, 'know', session.bbdc),
     failed_count: item.failed_count || 0,
   };
   return { ...item, ...session.vocabUpdater };
@@ -302,18 +378,32 @@ export function commitAndAdvance(session) {
   const rawItem = activeQueue.shift();
   const oldSchedule = rawItem.schedule;
   const updated = { ...rawItem, ...session.vocabUpdater };
+  const action =
+    session.pendingAction ||
+    (updated.failed_count === -1
+      ? 'too_easy'
+      : updated.schedule === SCHEDULE.KNOWN
+        ? 'know'
+        : 'unknow');
 
   session.currGroupItems.push({
     id: updated.item_id,
     type: updated.type,
     schedule: updated.schedule,
     failed_count: updated.failed_count,
-    isWrong: !(updated.schedule === SCHEDULE.KNOWN || updated.schedule === SCHEDULE.TEST),
+    isWrong: session.bbdc
+      ? action === 'unknow'
+      : !(updated.schedule === SCHEDULE.KNOWN || updated.schedule === SCHEDULE.TEST),
   });
 
   if (updated.schedule !== SCHEDULE.KNOWN) {
-    const pos =
-      (INSERT_OFFSET[oldSchedule] && INSERT_OFFSET[oldSchedule][updated.schedule]) || 9;
+    let pos;
+    if (session.bbdc) {
+      // 官方 SuperMemoryInMemoryImp: REVIEW_FAIL_INSERT_POS=10, REVIEW_PASS_INSERT_POS=15；新词组内重排步长 9。
+      pos = updated.type === 'c' ? (action === 'unknow' ? 10 : 15) : 9;
+    } else {
+      pos = (INSERT_OFFSET[oldSchedule] && INSERT_OFFSET[oldSchedule][updated.schedule]) || 9;
+    }
     activeQueue.splice(pos - 1, 0, updated);
   } else if (updated.type === 'a') {
     session.finishedNewVocabs.push(updated);
@@ -324,6 +414,7 @@ export function commitAndAdvance(session) {
   }
 
   session.vocabUpdater = {};
+  session.pendingAction = '';
   session.markedSimpleFromKnown = false;
 
   const after = selectCurrent(session);
@@ -338,11 +429,11 @@ export function commitAndAdvance(session) {
     session.summaryItems = session.currGroupItems.slice();
     session.currGroupItems = [];
     session.learnedCount = 1;
-    return { moved: true, enterSummary: true, allEmpty: after.allEmpty, committed: updated };
+    return { moved: true, enterSummary: true, allEmpty: after.allEmpty, committed: updated, action };
   }
 
   session.learnedCount += 1;
-  return { moved: true, enterSummary: false, allEmpty: false, committed: updated };
+  return { moved: true, enterSummary: false, allEmpty: false, committed: updated, action };
 }
 
 function serializeSyncItem(item) {

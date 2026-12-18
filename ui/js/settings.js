@@ -33,6 +33,7 @@ const CONCRETE_THEMES = new Set(['dark', 'forest', 'slate', 'espresso', 'light',
 const VALID_THEMES = new Set([...CONCRETE_THEMES, 'system']);
 const VALID_MATERIALS = new Set(['solid', 'glass']);
 const SEG_SELECTORS = [
+  '#providerSeg',
   '#materialSeg',
   '#captureSeg',
   '#accentSeg',
@@ -43,6 +44,17 @@ const SEG_SELECTORS = [
 ];
 const BOOKS_CACHE_TTL_MS = 5 * 60_000;
 const GLASS_DEFAULT_OPACITY = 0.55;
+
+const isBbdcProvider = () => state.settings.provider === 'bbdc';
+
+function syncProviderUi() {
+  const hint = $('#providerHint');
+  if (hint) {
+    hint.textContent = isBbdcProvider()
+      ? '不背单词模式：官方 App 账号扫码、词书目录与记忆曲线同步。'
+      : '扇贝模式：官方 wordsweb 四态引擎与云端进度同步。';
+  }
+}
 
 const systemLightMq =
   typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: light)') : null;
@@ -81,6 +93,7 @@ const state = {
     fontScale: 1,
     maskWord: false,
     maskDef: true,
+    provider: 'shanbay',
   },
   view: 'settings',
   closable: true,
@@ -93,6 +106,7 @@ const state = {
   isOpen: false,
   booksCache: null,
   booksCacheAt: 0,
+  booksCacheProvider: '',
   prevBookId: '',
   appliedChromeKey: '',
 };
@@ -261,10 +275,13 @@ function applyVisual(immediateThumbs = false, pushChrome = false) {
     document.querySelectorAll(`${sel} button`).forEach(b => {
       const on = String(b.dataset[attr]) === String(val);
       b.classList.toggle('active', on);
-      if (sel === '#themeSeg') b.setAttribute('aria-checked', on ? 'true' : 'false');
+      if (sel === '#themeSeg' || sel === '#providerSeg') {
+        b.setAttribute('aria-checked', on ? 'true' : 'false');
+      }
     });
   };
   bindActive('#themeSeg', 'themeOpt', pref);
+  bindActive('#providerSeg', 'providerOpt', isBbdcProvider() ? 'bbdc' : 'shanbay');
   bindActive('#materialSeg', 'materialOpt', material);
   bindActive('#captureSeg', 'captureOpt', allowCapture ? '1' : '0');
   bindActive('#accentSeg', 'accentOpt', state.settings.accent);
@@ -284,44 +301,71 @@ function applyVisual(immediateThumbs = false, pushChrome = false) {
 function renderBooksSelect(books) {
   const sel = $('#bookSelect');
   if (!books || !books.length) return;
+  const bbdc = isBbdcProvider();
   sel.innerHTML = books
-    .map(
-      b =>
-        `<option value="${escapeHtml(b.book_id)}" ${b.is_current ? 'selected' : ''}>${escapeHtml(
-          b.title
-        )} (${b.finished_count}/${b.word_num})</option>`
-    )
+    .map(b => {
+      const meta = bbdc
+        ? b.is_current && b.finished_count > 0
+          ? `${b.finished_count}/${b.word_num} 词`
+          : `${b.word_num} 词`
+        : `${b.finished_count}/${b.word_num}`;
+      return `<option value="${escapeHtml(b.book_id)}" ${b.is_current ? 'selected' : ''}>${escapeHtml(
+        b.title
+      )} (${meta})</option>`;
+    })
     .join('');
   state.prevBookId = sel.value || '';
 }
 
-async function loadBooksIfNeeded() {
+async function loadBooksIfNeeded({ autoSwitchLogin = true } = {}) {
   const sel = $('#bookSelect');
+  if (!sel) return;
+  syncProviderUi();
   if (!state.loggedIn) {
     sel.innerHTML = '<option value="">请先登录</option>';
     sel.disabled = true;
     return;
   }
-  sel.disabled = false;
+  const provider = isBbdcProvider() ? 'bbdc' : 'shanbay';
   const now = Date.now();
-  if (state.booksCache && now - state.booksCacheAt < BOOKS_CACHE_TTL_MS) {
+  if (
+    state.booksCache &&
+    state.booksCacheProvider === provider &&
+    now - state.booksCacheAt < BOOKS_CACHE_TTL_MS
+  ) {
+    sel.disabled = false;
     renderBooksSelect(state.booksCache);
     return;
   }
+  sel.disabled = bbdcLoadingLock(provider);
   sel.innerHTML = `<option value="">${escapeHtml(state.bookTitle || '读取词书中…')}</option>`;
-  const r = await api.getBooks();
+  const r = provider === 'bbdc' ? await api.bbdcGetBooks() : await api.getBooks();
+  if ((isBbdcProvider() ? 'bbdc' : 'shanbay') !== provider) return;
   if (r && r.auth_expired) {
     state.booksCache = null;
+    state.booksCacheProvider = '';
     state.loggedIn = false;
+    $('#logoutBtn').hidden = true;
+    sel.innerHTML = '<option value="">请先扫码登录</option>';
+    sel.disabled = true;
     api.dispatchMainAction({ type: 'authExpired' });
-    await switchView('login', false);
+    if (autoSwitchLogin) await switchView('login', false);
     return;
   }
   if (r && r.ok && Array.isArray(r.books)) {
     state.booksCache = r.books;
     state.booksCacheAt = Date.now();
+    state.booksCacheProvider = provider;
+    sel.disabled = false;
     renderBooksSelect(r.books);
+  } else {
+    sel.disabled = true;
+    sel.innerHTML = `<option value="">${escapeHtml((r && r.error) || '读取词书失败')}</option>`;
   }
+}
+
+function bbdcLoadingLock(provider) {
+  return provider === 'bbdc';
 }
 
 function requestClose(immediate = false) {
@@ -344,6 +388,7 @@ function requestClose(immediate = false) {
 const auth = createAuthController({
   api,
   $,
+  getProvider: () => state.settings.provider,
   closeModal: () => {
     state.closable = true;
     requestClose(false);
@@ -352,6 +397,7 @@ const auth = createAuthController({
   onLoggedIn: async () => {
     state.booksCache = null;
     state.booksCacheAt = 0;
+    state.booksCacheProvider = '';
     state.loggedIn = true;
     api.dispatchMainAction({ type: 'loggedIn' });
   },
@@ -401,6 +447,7 @@ async function presentPayload(payload) {
     state.settings = { ...state.settings, ...saved };
   }
   applyVisual(true, false);
+  syncProviderUi();
 
   if (state.view === 'settings') {
     auth.stop();
@@ -444,6 +491,26 @@ function bindEvents() {
       requestClose(false);
     }
   });
+
+  $('#providerSeg').onclick = e => {
+    const btn = e.target.closest('[data-provider-opt]');
+    if (!btn) return;
+    const next = btn.dataset.providerOpt === 'bbdc' ? 'bbdc' : 'shanbay';
+    if (state.settings.provider === next) return;
+    state.settings.provider = next;
+    state.booksCache = null;
+    state.booksCacheAt = 0;
+    state.booksCacheProvider = '';
+    state.bookTitle = '';
+    state.prevBookId = '';
+    state.loggedIn = true;
+    $('#logoutBtn').hidden = false;
+    persistSettings();
+    applyVisual(false, false);
+    syncProviderUi();
+    loadBooksIfNeeded({ autoSwitchLogin: false });
+    Motion.animatePop(btn, 1.05);
+  };
 
   $('#bookSelect').onchange = e => {
     const sel = e.target;
@@ -598,6 +665,7 @@ function bindEvents() {
     listen('sill://settings-changed', ev => {
       if (ev.payload && typeof ev.payload === 'object') {
         state.settings = { ...state.settings, ...ev.payload };
+        syncProviderUi();
         if (state.isOpen) applyVisual(true, false);
       }
     }).catch(() => {});
@@ -609,6 +677,7 @@ function bindEvents() {
         if (r.ok) {
           state.booksCache = null;
           state.booksCacheAt = 0;
+          state.booksCacheProvider = '';
           state.prevBookId = sel.value;
           requestClose(false);
         } else if (r.authExpired) {
@@ -622,6 +691,7 @@ function bindEvents() {
         $('#logoutBtn').disabled = false;
         state.booksCache = null;
         state.booksCacheAt = 0;
+        state.booksCacheProvider = '';
         state.loggedIn = false;
         await switchView('login', false);
       }

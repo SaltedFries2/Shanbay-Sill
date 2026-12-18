@@ -67,7 +67,12 @@ const DEFAULT_SETTINGS = {
   fontScale: 1,
   maskWord: false,
   maskDef: true,
+  provider: 'shanbay',
 };
+
+function isBbdcMode() {
+  return app.settings.provider === 'bbdc';
+}
 
 function normalizeOpacity(val, material = 'solid') {
   const n = Number(val);
@@ -94,13 +99,17 @@ const app = {
   waitTimer: null,
   bootSeq: 0,
   renderSeq: 0,
+  sessionProvider: 'shanbay',
 };
 
 let suppressSyncAuthPopover = false;
+// FIFO 内存推进队列：确保快速连续切词与切书/关窗 flush 之间严格保序且零竞态。
+let stageChain = Promise.resolve();
 
 const sync = createSyncCoordinator({
   debounceMs: 3000,
-  sendSync: payload => api.syncQueue(payload),
+  sendSync: payload =>
+    payload && payload.provider === 'bbdc' ? api.bbdcSync(payload) : api.syncQueue(payload),
   onStateChange: ({ learningTime, authExpired }) => {
     if (app.session && typeof learningTime === 'number') {
       app.session.study.learningTime = Math.max(app.session.study.learningTime, learningTime);
@@ -111,6 +120,14 @@ const sync = createSyncCoordinator({
     }
   },
 });
+
+async function flushStageAndSync(reason) {
+  await stageChain;
+  if (sync.isDirty()) {
+    return await sync.flush(reason);
+  }
+  return { ok: true, auth_expired: false, error: null };
+}
 
 // ---------------- 通用工具 ----------------
 
@@ -186,6 +203,7 @@ function buildSyncPayload() {
   const body = Engine.buildPutPayload(app.session, app.session.study.learningTime);
   body.book = app.book.book_id;
   body.session_seconds = app.activeSeconds;
+  body.provider = app.sessionProvider;
   return body;
 }
 
@@ -289,29 +307,42 @@ function handleAuthExpired({ openPopover = true } = {}) {
   audio.stop();
   clearTimeout(app.waitTimer);
   sync.reset();
+  vocabCache.clear();
   app.phase = 'setup';
   app.session = null;
+  app.book = null;
   $('#progText').textContent = '未登录';
   $('#syncRetryBtn').hidden = true;
-  $('#stage').innerHTML = '<div class="center-msg">登录态已过期，请重新扫码</div>';
+  $('#stage').innerHTML = `<div class="center-msg">${
+    isBbdcMode() ? '不背单词登录态已过期，请重新扫码' : '登录态已过期，请重新扫码'
+  }</div>`;
   setDock('one', '<button class="stealth-btn" data-action="openLogin" type="button">扫码登录</button>');
   if (openPopover) openLoginPopover(false);
 }
 
 // ---------------- 初始化与视图渲染 ----------------
 
-async function boot() {
+async function boot({ openLogin = true } = {}) {
   const myBoot = ++app.bootSeq;
   app.renderSeq += 1;
   clearTimeout(app.waitTimer);
   audio.stop();
   sync.reset();
+  const bbdcMode = isBbdcMode();
+  if (app.sessionProvider !== (bbdcMode ? 'bbdc' : 'shanbay')) {
+    vocabCache.clear();
+  }
+  app.sessionProvider = bbdcMode ? 'bbdc' : 'shanbay';
   app.phase = 'loading';
+  app.session = null;
+  app.book = null;
   setDock(null, '');
   $('#syncRetryBtn').hidden = true;
   $('#stage').innerHTML = '<div class="center-msg">加载中…</div>';
 
-  const data = await api.bootstrap(app.settings.studyOrder, 20);
+  const data = bbdcMode
+    ? await api.bbdcBootstrap(app.settings.studyOrder, 20)
+    : await api.bootstrap(app.settings.studyOrder, 20);
   if (myBoot !== app.bootSeq) return;
 
   if (!data || data._ipcError) {
@@ -324,16 +355,18 @@ async function boot() {
 
   if (!data.logged_in) {
     if (data.auth_expired) {
-      handleAuthExpired();
+      handleAuthExpired({ openPopover: openLogin });
       return;
     }
     app.phase = 'setup';
     app.session = null;
     app.book = null;
     $('#progText').textContent = '未登录';
-    $('#stage').innerHTML = '<div class="center-msg">请扫码登录扇贝</div>';
+    $('#stage').innerHTML = `<div class="center-msg">${
+      bbdcMode ? '请使用微信扫码登录不背单词' : '请扫码登录扇贝'
+    }</div>`;
     setDock('one', '<button class="stealth-btn" data-action="openLogin" type="button">扫码登录</button>');
-    openLoginPopover(false);
+    if (openLogin) openLoginPopover(false);
     return;
   }
 
@@ -351,6 +384,7 @@ async function boot() {
     $('#progText').textContent = '未选书';
     $('#stage').innerHTML = '<div class="center-msg">请在设置中选择词书</div>';
     setDock('one', '<button class="stealth-btn" data-action="openSettings" type="button">打开设置</button>');
+    if (bbdcMode && openLogin) openSettingsPopover(false);
     return;
   }
 
@@ -374,6 +408,7 @@ async function boot() {
     queueData: data.queue || {},
     statusData: data.statuses || {},
     studyOrder: app.settings.studyOrder,
+    bbdc: bbdcMode,
   });
   app.activeSeconds = 0;
   app.lastActivityAt = Date.now();
@@ -497,20 +532,15 @@ function renderDetailView(animateIn = false) {
           .join('')
       : '<div class="sense-line">（无释义）</div>';
 
-  const examples = detail.examples || [];
-  const exHtml = examples.length
+  // 270x310 紧凑小窗契约：详情卡严格只展示 1 条精选例句，与 V 键 / 自动朗读首条例句保持 1:1 对齐。
+  const primaryEx = (detail.examples && detail.examples[0]) || null;
+  const exHtml = primaryEx
     ? `
       <div class="examples-list">
-        ${examples
-          .map(
-            (ex, idx) => `
-            <div class="ex-item" data-ex-idx="${idx}" title="点击播放例句">
-              <div class="ex-en">${formatExampleHtml(ex.content_en)}</div>
-              ${ex.content_cn ? `<div class="ex-cn">${escapeHtml(ex.content_cn)}</div>` : ''}
-            </div>
-          `
-          )
-          .join('')}
+        <div class="ex-item" data-ex-idx="0" title="点击播放例句 (V)">
+          <div class="ex-en">${formatExampleHtml(primaryEx.content_en)}</div>
+          ${primaryEx.content_cn ? `<div class="ex-cn">${escapeHtml(primaryEx.content_cn)}</div>` : ''}
+        </div>
       </div>
     `
     : '';
@@ -681,7 +711,33 @@ async function handleNext() {
 
   const immediate = Boolean(step.enterSummary || step.allEmpty);
   const reason = step.allEmpty ? 'done' : step.enterSummary ? 'summary' : 'step';
-  sync.schedule(buildSyncPayload, { immediate, reason });
+
+  if (app.sessionProvider === 'bbdc' && step.committed) {
+    const myBoot = app.bootSeq;
+    const answerPayload = {
+      item_id: step.committed.item_id,
+      item_type: step.committed.type || '',
+      action: step.action || '',
+    };
+    // 0ms 立即推进下一词视图；后台按 FIFO 顺序完成内存入队并交由 SyncCoordinator 3s 防抖合并上传。
+    stageChain = stageChain
+      .then(async () => {
+        const ar = await api.bbdcStageAnswer(answerPayload);
+        if (myBoot !== app.bootSeq) return;
+        if (ar && ar.auth_expired) {
+          handleAuthExpired();
+          return;
+        }
+        if (ar && !ar.ok && ar.error) {
+          toast(ar.error);
+          return;
+        }
+        sync.schedule(buildSyncPayload, { immediate, reason });
+      })
+      .catch(() => {});
+  } else {
+    sync.schedule(buildSyncPayload, { immediate, reason });
+  }
 
   if (step.enterSummary && app.settings.showSummary && !step.allEmpty) {
     app.phase = 'summary';
@@ -698,14 +754,15 @@ async function handleNextTurn() {
   const btn = $('#btnNextTurn');
   if (btn) btn.disabled = true;
   try {
-    if (sync.isDirty()) {
-      const sr = await sync.flush('next_turn');
-      if (!sr.ok) {
-        toast('同步失败，请先重试同步');
-        return;
-      }
+    const sr = await flushStageAndSync('next_turn');
+    if (!sr.ok) {
+      toast('同步失败，请先重试同步');
+      return;
     }
-    const r = await api.nextTurn(app.book.book_id);
+    const r =
+      app.sessionProvider === 'bbdc'
+        ? await api.bbdcNextTurn()
+        : await api.nextTurn(app.book.book_id);
     if (r && r.auth_expired) {
       handleAuthExpired();
       return;
@@ -870,7 +927,12 @@ function bindEvents() {
     if (k === '1' || low === 'j') {
       e.preventDefault();
       if (app.phase === 'test') handleKnow();
-      else if (app.phase === 'detail' && app.session && app.session.vocabUpdater.schedule === Engine.SCHEDULE.UNKNOWN) {
+      else if (
+        app.phase === 'detail' &&
+        app.session &&
+        ((app.enteredFromKnow && app.revertedFromKnow) ||
+          app.session.vocabUpdater.schedule === Engine.SCHEDULE.UNKNOWN)
+      ) {
         handleRevertToKnow();
       }
       return;
@@ -922,10 +984,10 @@ function bindEvents() {
     }
   });
 
-  // 窗口隐藏时立即把防抖中的进度落盘
+  // 窗口隐藏时立即把防抖中的进度落盘并同步
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden && sync.isDirty()) {
-      sync.flush('hidden');
+    if (document.hidden) {
+      flushStageAndSync('hidden');
     }
   });
 
@@ -1037,8 +1099,21 @@ function initWindowBridge() {
       if (!next || typeof next !== 'object') return;
       const prevAccent = app.settings.accent;
       const prevOrder = app.settings.studyOrder;
+      const prevProvider = app.settings.provider;
       app.settings = { ...app.settings, ...next };
       applyVisualSettings(false);
+      if (prevProvider !== app.settings.provider) {
+        suppressSyncAuthPopover = true;
+        try {
+          await flushStageAndSync('switch_provider');
+        } catch (_) {
+        } finally {
+          suppressSyncAuthPopover = false;
+        }
+        vocabCache.clear();
+        await boot({ openLogin: false });
+        return;
+      }
       if (prevAccent !== app.settings.accent && app.session) {
         const cur = Engine.selectCurrent(app.session);
         const d = cur.item && vocabCache.get(cur.item.item_id);
@@ -1054,7 +1129,7 @@ function initWindowBridge() {
         }
       }
       if (prevOrder !== app.settings.studyOrder && app.session && ['test', 'detail'].includes(app.phase)) {
-        if (sync.isDirty()) await sync.flush('change_order');
+        await flushStageAndSync('change_order');
         if (!app.session) return;
         Engine.setStudyOrder(app.session, app.settings.studyOrder);
         await showCurrentOrDone();
@@ -1063,33 +1138,31 @@ function initWindowBridge() {
     listen('sill://main-action', async ev => {
       const act = ev.payload || {};
       if (act.type === 'selectBook') {
-        const bid = String(act.bookId || '');
+        const bid = String(act.bookId || '').trim();
         if (!bid || (app.book && app.book.book_id === bid)) {
           await api.replyPopoverResult({ type: 'selectBook', ok: true });
           return;
         }
-        if (sync.isDirty()) {
-          suppressSyncAuthPopover = true;
-          let sr;
-          try {
-            sr = await sync.flush('switch_book');
-          } finally {
-            suppressSyncAuthPopover = false;
-          }
-          if (!sr.ok) {
-            if (sr.auth_expired) {
-              await api.replyPopoverResult({ type: 'selectBook', ok: false, authExpired: true });
-            } else {
-              await api.replyPopoverResult({
-                type: 'selectBook',
-                ok: false,
-                error: '进度同步失败，请先重试同步',
-              });
-            }
-            return;
-          }
+        suppressSyncAuthPopover = true;
+        let sr;
+        try {
+          sr = await flushStageAndSync('switch_book');
+        } finally {
+          suppressSyncAuthPopover = false;
         }
-        const res = await api.selectBook(bid);
+        if (!sr.ok) {
+          if (sr.auth_expired) {
+            await api.replyPopoverResult({ type: 'selectBook', ok: false, authExpired: true });
+          } else {
+            await api.replyPopoverResult({
+              type: 'selectBook',
+              ok: false,
+              error: '进度同步失败，请先重试同步',
+            });
+          }
+          return;
+        }
+        const res = isBbdcMode() ? await api.bbdcSelectBook(bid) : await api.selectBook(bid);
         if (res && res.auth_expired) {
           handleAuthExpired({ openPopover: false });
           await api.replyPopoverResult({ type: 'selectBook', ok: false, authExpired: true });
@@ -1108,15 +1181,18 @@ function initWindowBridge() {
         }
       } else if (act.type === 'logout') {
         try {
-          if (sync.isDirty()) {
-            suppressSyncAuthPopover = true;
-            try {
-              await sync.flush('logout');
-            } finally {
-              suppressSyncAuthPopover = false;
-            }
+          suppressSyncAuthPopover = true;
+          try {
+            await flushStageAndSync('logout');
+          } finally {
+            suppressSyncAuthPopover = false;
           }
-          await api.logout();
+          const bbdcMode = isBbdcMode();
+          if (bbdcMode) {
+            await api.bbdcLogout();
+          } else {
+            await api.logout();
+          }
           audio.stop();
           clearTimeout(app.waitTimer);
           vocabCache.clear();
@@ -1126,7 +1202,9 @@ function initWindowBridge() {
           app.phase = 'setup';
           $('#progText').textContent = '未登录';
           $('#syncRetryBtn').hidden = true;
-          $('#stage').innerHTML = '<div class="center-msg">请扫码登录扇贝</div>';
+          $('#stage').innerHTML = `<div class="center-msg">${
+            bbdcMode ? '请使用微信扫码登录不背单词' : '请扫码登录扇贝'
+          }</div>`;
           setDock('one', '<button class="stealth-btn" data-action="openLogin" type="button">扫码登录</button>');
         } finally {
           await api.replyPopoverResult({ type: 'logout' });
@@ -1142,7 +1220,7 @@ function initWindowBridge() {
       audio.stop();
       clearTimeout(app.waitTimer);
       try {
-        if (sync.isDirty()) await sync.flush('app_close');
+        await flushStageAndSync('app_close');
       } finally {
         sync.destroy();
         await api.confirmClose();
